@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>studio.4t.netdisk-neutral-gray</string>
+  <key>CFBundleName</key><string>网盘中性灰</string>
+  <key>CFBundleDisplayName</key><string>网盘中性灰</string>
+  <key>CFBundleExecutable</key><string>NetdiskGray</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
+  <key>CFBundleVersion</key><string>6</string>
+  <key>CFBundleShortVersionString</key><string>1.4.1</string>
+  <key>CFBundleIconFile</key><string>CloudGray</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSHumanReadableCopyright</key><string>© 2026 4T影音工作室</string>
+</dict>
+</plist>
