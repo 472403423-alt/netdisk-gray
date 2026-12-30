@@ -1,0 +1,9 @@
+* text=auto eol=lf
+*.swift text
+*.sh text
+*.c text
+*.h text
+*.inc text
+*.py text
+*.plist text
+*.manifest text
