@@ -1,0 +1,35 @@
+name: Build and test
+"on":
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Test and build native app
+        run: bash macos/build.sh
+      - name: Test login configuration in an isolated home
+        run: python3 -B macos/test_login.py
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Install the pinned Zig compiler
+        run: >-
+          python -m pip install --only-binary=:all: --no-deps --require-hashes
+          -r windows/requirements-win64.txt
+      - name: Run policy tests and build Windows x64
+        run: python -B windows/build.py
