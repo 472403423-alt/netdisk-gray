@@ -20,7 +20,7 @@
 #include "policy.h"
 
 #define APP L"网盘中性灰"
-#define TITLE L"网盘中性灰  ·  4T影音工作室"
+#define TITLE L"网盘中性灰  ·  4T影音工作室  V003"
 #define PREF L"Software\\4T Studio\\NetdiskGray"
 #define WATCH L"FourTStudio.NetdiskGray.Listener.1"
 #define WORK L"FourTStudio.NetdiskGray.Worker.1"
@@ -28,6 +28,11 @@
 #define MSG_TRAY (WM_APP+21)
 #define MSG_CONFIG (WM_APP+22)
 #define MSG_REFRESH (WM_APP+23)
+#define MSG_RESUME (WM_APP+24)
+#define TRACKED L"FourTStudio.NetdiskGray.TargetPid"
+static int quitStatus;
+static ULONGLONG nextLookup;
+static void CALLBACK changed(HWINEVENTHOOK,DWORD,HWND,LONG,LONG,DWORD,DWORD);
 #define ELEM(a) (sizeof(a)/sizeof((a)[0]))
 enum { SET_LOGIN=201, THIS_TIME, STOP_ALL, DIAGNOSE, PAUSE, SETTINGS, QUIT_SHADE };
 static HINSTANCE inst;
@@ -130,9 +135,10 @@ static int diskKind(HANDLE h) {
     const WCHAR *p=wcsrchr(path,L'\\');
     p=p?p+1:path;
     if(!_wcsicmp(p,L"BaiduNetdisk.exe") || !_wcsicmp(p,L"BaiduYunGuanjia.exe")) return 1;
-    // Both Host and Unite (8.11.7) can also own unrelated helper windows.
-    return (!_wcsicmp(p,L"BaiduNetdiskHost.exe") ||
-            !_wcsicmp(p,L"BaiduNetdiskUnite.exe")) ? 2 : 0;
+    // Newer clients (8.11.7) render their main UI inside a Unite process.
+    // Apply the same title check as for Host: never shade an arbitrary helper window.
+    if(!_wcsicmp(p,L"BaiduNetdiskUnite.exe")) return 3;
+    return !_wcsicmp(p,L"BaiduNetdiskHost.exe") ? 2 : 0;
 }
 static HANDLE openDisk(DWORD pid) {
     HANDLE h=OpenProcess(SYNCHRONIZE|PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
@@ -178,6 +184,7 @@ static BOOL CALLBACK candidate(HWND w,LPARAM data) {
     int resizable=!!(style & (WS_THICKFRAME|WS_MAXIMIZEBOX));
     uint64_t score=score_window(r.right-r.left,r.bottom-r.top,GetDpiForWindow(w),
                                 named,resizable,GetWindow(w,GW_OWNER)!=NULL);
+    score=home_score(score,kind,named,GetWindow(w,GW_OWNER)!=NULL);
     if(score>s->score) {s->score=score; s->best=w;}
     return TRUE;
 }
@@ -235,27 +242,48 @@ static void alignShade(HWND target,RECT r) {
     }
     screenTarget=target;
 }
+/* The PID passed by the launcher is a hint. The actual UI can appear later
+   in a second process while the first one lives on as a tray application. */
+static void watchMovement(void) {
+    if(movementHook) UnhookWinEvent(movementHook);
+    movementHook=NULL;
+    if(!diskPid) return;
+    movementHook=SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE,EVENT_OBJECT_LOCATIONCHANGE,
+                     NULL,changed,diskPid,0,WINEVENT_OUTOFCONTEXT|WINEVENT_SKIPOWNPROCESS);
+    if(control) SetPropW(control,TRACKED,(HANDLE)(ULONG_PTR)diskPid);
+}
+static BOOL refreshTarget(void) {
+    HWND found=mainWindow(0);
+    if(!found) { pinned=NULL; return FALSE; }
+    DWORD pid=windowPid(found);
+    if(!pid) {pinned=NULL; return FALSE;}
+    if(pid!=diskPid || !alive(disk)) {
+        HANDLE h=openDisk(pid);
+        if(!alive(h) || windowPid(found)!=pid) {drop(&h);pinned=NULL;return FALSE;}
+        drop(&disk);
+        disk=h;
+        diskPid=pid;
+        if(worker) watchMovement();
+    }
+    pinned=found;
+    return TRUE;
+}
 static void syncWorker(void) {
-    /* The listener can exit before our message window exists. Track the
-       original process handle even when the overlay is paused or hidden. */
+    /* The original listener can disappear before this window is ready.
+       Refresh the disk even while paused so it can hand off to Unite. */
+    ULONGLONG now=GetTickCount64();
+    if(alive(listenerProcess) && (now>=nextLookup || !alive(disk) ||
+       (pinned && (!IsWindow(pinned) || windowPid(pinned)!=diskPid)))) {
+        nextLookup=now+750;
+        refreshTarget();
+    }
     enum ShadeAction action=shade_action(alive(listenerProcess),alive(disk),paused);
-    if(action!=SHOW_SHADE) {
+    RECT r;
+    if(action!=SHOW_SHADE || !geometry(pinned,&r)) {
         hideShade();
         if(action==EXIT_SHADE) PostMessageW(control,WM_CLOSE,0,0);
         return;
     }
-    if(!pinned || !IsWindow(pinned) || windowPid(pinned)!=diskPid)
-        pinned=mainWindow(diskPid);
-    RECT r;
-    if(pinned && !IsWindowVisible(pinned) && !IsIconic(pinned)) {
-        HWND replacement=mainWindow(diskPid);
-        if(replacement) {
-            WCHAR name[256]={0};
-            GetWindowTextW(replacement,name,ELEM(name));
-            if(branded(name) && !GetWindow(replacement,GW_OWNER)) pinned=replacement;
-        }
-    }
-    if(!geometry(pinned,&r)) {hideShade();return;}
     alignShade(pinned,r);
 }
 
@@ -280,7 +308,16 @@ static void choose(int action) {
         }
         return;
     }
-    if(action==QUIT_SHADE) {PostMessageW(control,WM_CLOSE,0,0);return;}
+    if(action==QUIT_SHADE) {
+        /* Let the listener read TRACKED before we destroy the window, even
+           when the user exits immediately after a process handover. */
+        HWND listener=FindWindowW(WATCH,NULL);
+        if(listener && alive(listenerProcess) && windowPid(listener)==GetProcessId(listenerProcess))
+            SendMessageTimeoutW(listener,MSG_REFRESH,0,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,300,NULL);
+        quitStatus=USER_STOP;
+        PostMessageW(control,WM_CLOSE,0,0);
+        return;
+    }
     if(action==PAUSE) paused=!paused;
     else if(action==192 || action==160 || action==128) {
         level=action; paused=FALSE;
@@ -328,19 +365,35 @@ static BOOL startWorker(DWORD pid) {
     return TRUE;
 }
 
-/* Keep the original disk handle until exit, even if its tray worker is explicitly closed. */
+/* Keep an explicit tray exit in effect until this client exits. All other
+   worker exits release the stale binding so a new window can be found. */
 static BOOL listening,reportedFailure;
 static void scan(BOOL resume) {
     if(!listening) return;
     if(child && !alive(child)) {
         DWORD code=0;
-        if(GetExitCodeProcess(child,&code) && code!=0) {
-            // Avoid a rapid relaunch loop if a worker fails. A manual request can retry.
-            retryAt=GetTickCount64()+5000;
+        BOOL known=GetExitCodeProcess(child,&code);
+        enum AfterExit action=worker_exit(known,code);
+        if(action!=KEEP_DISK) {
+            drop(&disk);diskPid=0;
+            if(action==RETRY_LATER) retryAt=GetTickCount64()+5000;
         }
         drop(&child);
     }
-    if(disk && !alive(disk)) {drop(&disk);diskPid=0;}
+    if(child) {
+        HWND w=FindWindowW(WORK,NULL);
+        if(w && windowPid(w)==GetProcessId(child)) {
+            DWORD tracked=(DWORD)(ULONG_PTR)GetPropW(w,TRACKED);
+            if(tracked && (tracked!=diskPid || !alive(disk))) {
+                HANDLE h=openDisk(tracked);
+                if(alive(h)) {drop(&disk);disk=h;diskPid=tracked;}
+                else drop(&h);
+            }
+            if(resume) PostMessageW(w,MSG_RESUME,0,0);
+        }
+        return;
+    }
+    if(resume || !alive(disk)) {drop(&disk);diskPid=0;}
     BOOL retryWait=GetTickCount64()<retryAt;
     HWND target=(!disk && !child && (!retryWait || resume))?mainWindow(0):NULL;
     enum Next next=next_action(disk!=NULL,child!=NULL,resume,disk!=NULL || target!=NULL,retryWait);
@@ -428,6 +481,7 @@ again: ;
 static void CALLBACK changed(HWINEVENTHOOK hook,DWORD event,HWND w,LONG object,LONG item,
                              DWORD tid,DWORD ms) {
     (void)hook;(void)tid;(void)ms;
+    if(event==EVENT_SYSTEM_FOREGROUND && worker) nextLookup=0;
     if(!control || updateQueued) return;
     if(event!=EVENT_SYSTEM_FOREGROUND &&
        (object!=OBJID_WINDOW || item!=CHILDID_SELF || (pinned && w!=pinned))) return;
@@ -437,6 +491,7 @@ static void finish(void) {
     if(movementHook) UnhookWinEvent(movementHook);
     if(focusHook) UnhookWinEvent(focusHook);
     if(worker) {
+        RemovePropW(control,TRACKED);
         tray(NIM_DELETE);
         if(shade) DestroyWindow(shade);
     } else stopChild();
@@ -453,6 +508,14 @@ static LRESULT CALLBACK manage(HWND w,UINT msg,WPARAM a,LPARAM b) {
     case MSG_TRAY:
         if(worker && b==WM_RBUTTONUP) choose(PAUSE);
         if(worker && (b==WM_LBUTTONUP || b==NIN_KEYSELECT)) popup();
+        return 0;
+    case MSG_RESUME:
+        if(worker) {
+            paused=FALSE;
+            nextLookup=0;
+            tray(NIM_MODIFY);
+            syncWorker();
+        }
         return 0;
     case MSG_REFRESH:
         updateQueued=FALSE;
@@ -472,7 +535,7 @@ static LRESULT CALLBACK manage(HWND w,UINT msg,WPARAM a,LPARAM b) {
         if(worker && menuOpen) EndMenu();
         DestroyWindow(w);return 0;
     case WM_DESTROY:
-        finish();PostQuitMessage(0);return 0;
+        finish();PostQuitMessage(quitStatus);return 0;
     }
     return DefWindowProcW(w,msg,a,b);
 }
@@ -500,8 +563,7 @@ static BOOL makeShade(void) {
     if(!SetLayeredWindowAttributes(shade,0,(BYTE)gray_opacity(level),LWA_ALPHA)) return FALSE;
     taskbarMsg=RegisterWindowMessageW(L"TaskbarCreated");
     tray(NIM_ADD);
-    movementHook=SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE,EVENT_OBJECT_LOCATIONCHANGE,
-                         NULL,changed,diskPid,0,WINEVENT_OUTOFCONTEXT|WINEVENT_SKIPOWNPROCESS);
+    watchMovement();
     SetTimer(control,1,115,NULL);
     SetTimer(control,2,3000,NULL);
     syncWorker();
@@ -531,9 +593,10 @@ int WINAPI wWinMain(HINSTANCE h,HINSTANCE prev,PWSTR cmd,int show) {
         if(!owner || !diskPid || *end || windowPid(FindWindowW(WATCH,NULL))!=owner) {
             CloseHandle(one);return 4;
         }
-        listenerProcess=OpenProcess(SYNCHRONIZE,FALSE,owner);
+        listenerProcess=OpenProcess(SYNCHRONIZE|PROCESS_QUERY_LIMITED_INFORMATION,FALSE,owner);
         disk=openDisk(diskPid);
-        if(!alive(listenerProcess) || !disk) {
+        /* syncWorker may still find a successor to an expired launch PID. */
+        if(!alive(listenerProcess)) {
             drop(&listenerProcess); drop(&disk); CloseHandle(one);return 4;
         }
     }
@@ -548,7 +611,7 @@ int WINAPI wWinMain(HINSTANCE h,HINSTANCE prev,PWSTR cmd,int show) {
     focusHook=SetWinEventHook(EVENT_SYSTEM_FOREGROUND,EVENT_SYSTEM_FOREGROUND,
                              NULL,changed,0,0,WINEVENT_OUTOFCONTEXT|WINEVENT_SKIPOWNPROCESS);
     if(worker) {
-        if(!makeShade()) {warn(control,L"无法创建灰层，请退出后重试。");DestroyWindow(control);}
+        if(!makeShade()) {quitStatus=6;warn(control,L"无法创建灰层，请退出后重试。");DestroyWindow(control);}
     } else {
         SetTimer(control,1,1400,NULL);
         if(autoLaunch) { listening=TRUE; scan(FALSE); }
@@ -558,5 +621,5 @@ int WINAPI wWinMain(HINSTANCE h,HINSTANCE prev,PWSTR cmd,int show) {
     while(GetMessageW(&msg,NULL,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}
     if(startupCOM) CoUninitialize();
     CloseHandle(one);
-    return 0;
+    return quitStatus;
 }

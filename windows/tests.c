@@ -18,6 +18,18 @@ int main(void) {
     assert(!accept_client(2,branded(L"独立工具窗口")));
     assert(!accept_client(0,branded(L"百度网盘")));
     assert(accept_client(1,0));
+    assert(accept_client(3,1) && !accept_client(3,0));
+    uint64_t old=score_window(1920,1080,96,1,1,0);
+    uint64_t home=score_window(1379,1020,120,1,1,0);
+    assert(home_score(home,3,1,0)>home_score(old,1,1,0));
+    assert(home_score(home,3,1,1)==home);
+    assert(home_score(0,3,1,0)==0);
+    assert(home_score(home,3,0,0)==home);
+    assert(home_score(home,2,1,0)==home);
+    assert(worker_exit(1,USER_STOP)==KEEP_DISK);
+    assert(worker_exit(1,0)==FIND_AGAIN);
+    assert(worker_exit(1,6)==RETRY_LATER);
+    assert(worker_exit(0,USER_STOP)==RETRY_LATER);
     assert(branded(L"百度网盘") && branded(L"个人空间 - Baidu Netdisk"));
     assert(!branded(L"单独的窗口"));
     assert(score_window(1280,800,96,1,0,0)>score_window(2560,1440,96,0,1,0));

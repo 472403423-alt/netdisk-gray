@@ -27,7 +27,7 @@ static inline int skip_dialog(const wchar_t* s) {
 }
 
 static inline int accept_client(int kind,int named) {
-    return kind==1 || (kind==2 && named);
+    return kind==1 || ((kind==2 || kind==3) && named);
 }
 
 static inline int branded(const wchar_t* s) {
@@ -47,6 +47,20 @@ enum ShadeAction { SHOW_SHADE, HIDE_SHADE, EXIT_SHADE };
 static inline enum ShadeAction shade_action(int listenerAlive,int diskAlive,int paused) {
     if(!listenerAlive || !diskAlive) return EXIT_SHADE;
     return paused ? HIDE_SHADE : SHOW_SHADE;
+}
+
+/* Prefer the branded, independent Unite home over the early startup shell.
+   Keep zero scores excluded even if the executable has a known name. */
+static inline uint64_t home_score(uint64_t base,int kind,int named,int owned){
+    return base && kind==3 && named && !owned ? base + ((uint64_t)1<<44) : base;
+}
+
+enum { USER_STOP=70 };
+enum AfterExit { KEEP_DISK, FIND_AGAIN, RETRY_LATER };
+static inline enum AfterExit worker_exit(int known,uint32_t code) {
+    if(!known) return RETRY_LATER;
+    if(code==USER_STOP) return KEEP_DISK;
+    return code ? RETRY_LATER : FIND_AGAIN;
 }
 
 enum Next { WAIT_FOR_DISK, KEEP_SESSION, START_SHADE, TRY_LATER };

@@ -31,6 +31,15 @@ GitHub Actions 在推送、拉取请求和手动触发时构建两端并运行�
 
 ## 发布前的实机检查
 
+在 Windows 上，先按 README 的步骤构建，再运行网盘和灰层。需要进一步诊断时，可以在仓库根目录用 PowerShell 编译并运行可选工具。启动检查后有 5 秒时间将网盘首页置于前台，请保持窗口无遮挡。
+
+```powershell
+python -m ziglang cc -target x86_64-windows-gnu -Os windows/verify_live.c -o build/windows/VerifyLive.exe -lcomctl32 -ldwmapi -lole32 -luuid -lshell32 -ladvapi32 -luser32 -lgdi32
+.\build\windows\VerifyLive.exe
+```
+
+若使用独立安装的 Zig，把 `python -m ziglang` 换成 `zig`。工具会检查当前窗口的层级、灰度和 20 个位置的鼠标命中情况，并在测试进程中模拟最小化和恢复。它不发送点击。命令行末尾可加仍在运行的网盘启动进程 PID，测试能否切换到另一个进程中的首页。输出包含进程号、窗口尺寸和缩放信息。
+
 1. 关闭网盘并启用联动。确认网盘没有被主动打开，随后打开网盘并检查灰层位置。
 2. 逐档调整亮度，右键暂停和恢复，检查点击、滚动、拖动及重命名操作。
 3. 反复进入文件夹并前进、后退，切换其他应用，检查闪白、层级及遮挡。
